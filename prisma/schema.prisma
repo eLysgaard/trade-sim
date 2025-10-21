@@ -1,0 +1,165 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Represents a complete simulation run
+model Simulation {
+  id             String   @id @default(uuid())
+  name           String
+  description    String?
+
+  // Simulation parameters
+  initialCapital Decimal  @db.Decimal(15, 2)
+  startDate      DateTime
+  endDate        DateTime
+
+  // Fee structure
+  transactionFee        Decimal @db.Decimal(10, 2) @default(29.00)
+  transactionFeePercent Decimal @db.Decimal(5, 4) @default(0.0015)
+
+  // Risk-free rate for Sharpe ratio calculation
+  riskFreeRate   Decimal  @db.Decimal(5, 4) @default(0.04)
+
+  // Metadata
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  trades         Trade[]
+  snapshots      SimulationSnapshot[]
+  metrics        PerformanceMetrics?
+
+  @@index([createdAt])
+  @@index([startDate, endDate])
+}
+
+// Individual trade (buy or sell)
+model Trade {
+  id           String   @id @default(uuid())
+  simulationId String
+
+  // Trade details
+  symbol       String
+  type         TradeType
+  quantity     Decimal  @db.Decimal(15, 4)
+  price        Decimal  @db.Decimal(15, 4)
+  timestamp    DateTime
+
+  // Costs
+  fees         Decimal  @db.Decimal(10, 2) @default(0)
+
+  // Total cost/proceeds
+  totalCost    Decimal  @db.Decimal(15, 2) // quantity * price + fees for buy, quantity * price - fees for sell
+
+  // Realized P&L (for sell trades)
+  realizedPnl  Decimal? @db.Decimal(15, 2)
+
+  // Metadata from input file
+  metadata     Json?
+
+  // Relations
+  simulation   Simulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+
+  @@index([simulationId])
+  @@index([symbol])
+  @@index([timestamp])
+}
+
+enum TradeType {
+  BUY
+  SELL
+}
+
+// Portfolio state at a specific point in time
+model SimulationSnapshot {
+  id           String   @id @default(uuid())
+  simulationId String
+
+  // Snapshot timing
+  timestamp    DateTime
+
+  // Portfolio values
+  cashBalance  Decimal  @db.Decimal(15, 2)
+  portfolioValue Decimal @db.Decimal(15, 2) // Total value including cash + positions
+
+  // Positions held at this time (stored as JSON for flexibility)
+  positions    Json // Array of { symbol, quantity, averageCost, currentPrice, marketValue, unrealizedPnl }
+
+  // Daily metrics
+  dailyReturn  Decimal? @db.Decimal(10, 6)
+
+  // Relations
+  simulation   Simulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+
+  @@index([simulationId])
+  @@index([timestamp])
+  @@unique([simulationId, timestamp])
+}
+
+// Aggregate performance metrics for a simulation
+model PerformanceMetrics {
+  id              String   @id @default(uuid())
+  simulationId    String   @unique
+
+  // Return metrics
+  totalReturn     Decimal  @db.Decimal(10, 4) // Percentage
+  annualizedReturn Decimal @db.Decimal(10, 4) // Percentage (CAGR)
+
+  // Risk metrics
+  volatility      Decimal  @db.Decimal(10, 4) // Standard deviation of daily returns
+  sharpeRatio     Decimal  @db.Decimal(10, 4)
+
+  // Drawdown metrics
+  maxDrawdown     Decimal  @db.Decimal(10, 4) // Percentage
+  maxDrawdownDuration Int  // Days
+
+  // Trade statistics
+  totalTrades     Int
+  winningTrades   Int
+  losingTrades    Int
+  winRate         Decimal  @db.Decimal(5, 4) // Percentage
+  avgWin          Decimal? @db.Decimal(15, 2)
+  avgLoss         Decimal? @db.Decimal(15, 2)
+
+  // Final values
+  finalPortfolioValue Decimal @db.Decimal(15, 2)
+  totalFees       Decimal  @db.Decimal(15, 2)
+
+  // Calculation timestamp
+  calculatedAt    DateTime @default(now())
+
+  // Relations
+  simulation      Simulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+
+  @@index([totalReturn])
+  @@index([sharpeRatio])
+}
+
+// Cache for fetched market data to avoid redundant API calls
+model MarketData {
+  id          String   @id @default(uuid())
+
+  symbol      String
+  date        DateTime @db.Date
+
+  open        Decimal  @db.Decimal(15, 4)
+  high        Decimal  @db.Decimal(15, 4)
+  low         Decimal  @db.Decimal(15, 4)
+  close       Decimal  @db.Decimal(15, 4)
+  volume      BigInt
+
+  // Source metadata
+  source      String   @default("nordnet")
+  fetchedAt   DateTime @default(now())
+
+  @@unique([symbol, date, source])
+  @@index([symbol, date])
+}
